@@ -61,7 +61,7 @@ final class CaptureController: SelectionViewDelegate {
     private var isBusy = false
 
     func startCapture() {
-        guard !isBusy else { return }
+        guard !isBusy, !RecordingController.shared.isRecording, !ScrollCaptureController.shared.isCapturing else { return }
         guard ScreenCapturer.hasPermission() else {
             PermissionHelper.showScreenRecordingAlert()
             return
@@ -140,6 +140,16 @@ final class CaptureController: SelectionViewDelegate {
             TextResultWindowController.show(recognizing: image)
         case .cancel:
             break
+        }
+    }
+
+    func selectionView(_ view: SelectionView, startScrollCaptureIn rect: CGRect) {
+        let screen = view.shot.screen
+        close()
+        // 等遮罩窗口完全消失并归还焦点后再开始滚动截屏
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            ScrollCaptureController.shared.start(screen: screen, rect: rect)
         }
     }
 

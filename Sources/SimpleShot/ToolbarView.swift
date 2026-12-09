@@ -8,6 +8,7 @@ protocol ToolbarViewDelegate: AnyObject {
     func toolbarUndo(_ toolbar: ToolbarView)
     func toolbarExtractText(_ toolbar: ToolbarView)
     func toolbarTranslate(_ toolbar: ToolbarView)
+    func toolbarStartScrollCapture(_ toolbar: ToolbarView)
     func toolbarStartRecording(_ toolbar: ToolbarView, recordWindow: Bool, systemAudio: Bool, microphone: Bool)
     func toolbarCancel(_ toolbar: ToolbarView)
     func toolbarConfirm(_ toolbar: ToolbarView)
@@ -77,6 +78,8 @@ final class ToolbarView: NSVisualEffectView {
         let translate = makeButton("translate", "翻译（译文直接显示在截图上，再点切换原文）", #selector(translateTapped))
         translateButton = translate
         mainRow.addArrangedSubview(translate)
+        let scroll = makeButton("scroll", "滚动截屏（长截图）", #selector(scrollCaptureTapped))
+        mainRow.addArrangedSubview(scroll)
         let record = makeButton("record.circle", "录屏", #selector(recordTapped))
         recordButton = record
         mainRow.addArrangedSubview(record)
@@ -251,6 +254,7 @@ final class ToolbarView: NSVisualEffectView {
     @objc private func undoTapped() { delegate?.toolbarUndo(self) }
     @objc private func extractTextTapped() { delegate?.toolbarExtractText(self) }
     @objc private func translateTapped() { delegate?.toolbarTranslate(self) }
+    @objc private func scrollCaptureTapped() { delegate?.toolbarStartScrollCapture(self) }
     @objc private func cancelTapped() { delegate?.toolbarCancel(self) }
     @objc private func confirmTapped() { delegate?.toolbarConfirm(self) }
 }

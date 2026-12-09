@@ -13,6 +13,8 @@ protocol SelectionViewDelegate: AnyObject {
     func selectionViewDidReset(_ view: SelectionView)
     /// 结束截图
     func selectionView(_ view: SelectionView, finishWith action: CaptureAction, image: CGImage?, pointSize: CGSize)
+    /// 开始滚动截屏（rect 为本屏坐标，单位点，原点在左下）
+    func selectionView(_ view: SelectionView, startScrollCaptureIn rect: CGRect)
     /// 开始录屏（rect 为本屏坐标，单位点，原点在左下）
     /// windowID 不为空时单独录制该窗口（被遮挡、移动都能录到）
     func selectionView(_ view: SelectionView, startRecordingIn rect: CGRect, windowID: CGWindowID?,
@@ -679,6 +681,12 @@ final class SelectionView: NSView, ToolbarViewDelegate, NSTextFieldDelegate {
         NSColor(white: 0, alpha: 0.75).setFill()
         NSBezierPath(roundedRect: box, xRadius: 6, yRadius: 6).fill()
         str.draw(at: CGPoint(x: box.minX + 10, y: box.minY + 5))
+    }
+
+    func toolbarStartScrollCapture(_ toolbar: ToolbarView) {
+        commitTextField()
+        guard phase == .selected else { return }
+        delegate?.selectionView(self, startScrollCaptureIn: selection)
     }
 
     func toolbarStartRecording(_ toolbar: ToolbarView, recordWindow: Bool, systemAudio: Bool, microphone: Bool) {
