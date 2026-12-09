@@ -17,9 +17,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupStatusItem()
 
         HotKeyManager.shared.handlers[.capture] = { [weak self] in
-            // 录屏中再按截图快捷键 = 停止录屏
+            // 录屏或滚动截屏中再按截图快捷键 = 完成并复制到剪贴板
             if RecordingController.shared.isRecording {
                 RecordingController.shared.stop()
+            } else if ScrollCaptureController.shared.isCapturing {
+                ScrollCaptureController.shared.finish()
             } else {
                 self?.capture.startCapture()
             }
@@ -27,6 +29,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         TempRecordingStore.shared.cleanLeftovers()
         RecordingController.shared.onStateChange = { [weak self] recording, elapsed in
             self?.updateRecordingState(recording, elapsed: elapsed)
+        }
+        ScrollCaptureController.shared.onStateChange = { [weak self] capturing, heightPx in
+            self?.updateScrollCaptureState(capturing, heightPx: heightPx)
         }
         HotKeyManager.shared.handlers[.inputTranslate] = {
             InputTranslateController.shared.toggle()
@@ -198,9 +203,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RecordingController.shared.stop()
     }
 
+    // MARK: - 滚动截屏状态（菜单栏显示完成按钮与当前高度，点击完成）
+
+    private func updateScrollCaptureState(_ capturing: Bool, heightPx: Int) {
+        guard let button = statusItem.button else { return }
+        if capturing {
+            statusItem.length = NSStatusItem.variableLength
+            statusItem.menu = nil
+            let image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: "完成滚动截屏")
+            image?.isTemplate = false
+            button.image = image
+            button.contentTintColor = .controlAccentColor
+            button.imagePosition = .imageLeading
+            button.title = heightPx > 0 ? " \(heightPx)px" : " 滚动中"
+            button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            button.target = self
+            button.action = #selector(finishScrollCapture)
+            button.toolTip = "点击完成滚动截屏并复制到剪贴板（或再按一次截图快捷键）"
+        } else {
+            statusItem.length = NSStatusItem.squareLength
+            button.title = ""
+            button.contentTintColor = nil
+            button.imagePosition = .imageOnly
+            button.action = nil
+            button.target = nil
+            statusItem.menu = statusMenu
+            updateSecureInputState(SecureInputMonitor.shared.blocker)
+        }
+    }
+
+    @objc private func finishScrollCapture() {
+        ScrollCaptureController.shared.finish()
+    }
+
     private func setStatusIcon(blocked: Bool) {
-        // 录屏时菜单栏显示的是录屏状态
-        if RecordingController.shared.isRecording { return }
+        // 录屏或滚动截屏时菜单栏显示的是活动状态
+        if RecordingController.shared.isRecording || ScrollCaptureController.shared.isCapturing { return }
         guard let button = statusItem.button else { return }
         let name = blocked ? "exclamationmark.triangle" : "camera.viewfinder"
         let image = NSImage(systemSymbolName: name, accessibilityDescription: "SimpleShot")

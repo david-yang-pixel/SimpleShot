@@ -59,7 +59,11 @@ final class HotKeyManager {
         set { handlers[.capture] = newValue }
     }
 
+    nonisolated private static let temporaryID: UInt32 = 999
+
     private var refs: [HotKeyAction: EventHotKeyRef] = [:]
+    private var temporaryRef: EventHotKeyRef?
+    private var temporaryHandler: (() -> Void)?
     private var handlerRef: EventHandlerRef?
 
     private init() {
@@ -78,13 +82,42 @@ final class HotKeyManager {
                                            MemoryLayout<EventHotKeyID>.size,
                                            nil,
                                            &id)
-            guard status == noErr, id.signature == OSType(0x5353_6874),
-                  let action = HotKeyAction(rawValue: id.id) else {
+            guard status == noErr, id.signature == OSType(0x5353_6874) else {
+                return OSStatus(eventNotHandledErr)
+            }
+            if id.id == HotKeyManager.temporaryID {
+                Task { @MainActor in HotKeyManager.shared.temporaryHandler?() }
+                return noErr
+            }
+            guard let action = HotKeyAction(rawValue: id.id) else {
                 return OSStatus(eventNotHandledErr)
             }
             Task { @MainActor in HotKeyManager.shared.handlers[action]?() }
             return noErr
         }, 1, &spec, nil, &handlerRef)
+    }
+
+    /// 注册临时全局快捷键（例如滚动截屏期间的 Esc），使用完毕调用 unregisterTemporary()
+    @discardableResult
+    func registerTemporary(keyCode: UInt32, modifiers: UInt32, handler: @escaping () -> Void) -> OSStatus {
+        unregisterTemporary()
+        var ref: EventHotKeyRef?
+        let id = EventHotKeyID(signature: HotKeyManager.signature, id: HotKeyManager.temporaryID)
+        let status = RegisterEventHotKey(keyCode, modifiers, id,
+                                         GetApplicationEventTarget(), OptionBits(0), &ref)
+        if status == noErr, let ref {
+            temporaryRef = ref
+            temporaryHandler = handler
+        }
+        return status
+    }
+
+    func unregisterTemporary() {
+        if let ref = temporaryRef {
+            UnregisterEventHotKey(ref)
+            temporaryRef = nil
+        }
+        temporaryHandler = nil
     }
 
     /// 注册（替换）某个功能的快捷键
