@@ -355,25 +355,55 @@ final class SelectionIconPanel: NSPanel {
 final class SelectionTranslatePanel: NSPanel {
     var onClose: (() -> Void)?
     private var sourceText = ""
-    private let sourceLabel = NSTextField(wrappingLabelWithString: "")
+    private var sourceScroll: NSScrollView!
+    private var sourceView: NSTextView!
+    private var sourceHeightConstraint: NSLayoutConstraint!
     private let directionLabel = NSTextField(labelWithString: "")
     private let statusLabel = NSTextField(labelWithString: "")
     private let spinner = NSProgressIndicator()
     private let copyButton = NSButton(title: "复制译文", target: nil, action: nil)
+    private var bar: NSStackView!
     private var resultView: NSTextView!
     private var scrollView: NSScrollView!
-    private var heightConstraint: NSLayoutConstraint!
     private var runner: TranslationRunner?
     private var translation = ""
 
+    /// 被点击的翻译图标、选中原文的位置，以及所在屏幕的可用区域（用于摆放浮窗）
+    private var anchor: CGRect = .zero
+    private var selection: CGRect = .zero
+    private var visibleArea = CGRect(x: 0, y: 0, width: 10000, height: 10000)
+    /// 最近一次由程序设置的窗口位置；与当前位置不同说明用户拖动或缩放过浮窗
+    private var placedFrame: CGRect = .null
+
+    private static let sourceFont = NSFont.systemFont(ofSize: 12)
+    private static let resultFont = NSFont.systemFont(ofSize: 15)
+    /// 原文最多显示几行，超出部分在原文框里滚动查看，把空间留给译文
+    private static let sourceMaxLines: CGFloat = 3
+    private static let topInset: CGFloat = 30
+    private static let sideInset: CGFloat = 16
+    private static let bottomInset: CGFloat = 12
+    private static let screenMargin: CGFloat = 8
+    /// 译文太长时浮窗最多加宽到这个宽度
+    private static let maxPanelWidth: CGFloat = 720
+
     static func make(source: String) -> SelectionTranslatePanel {
+        let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
         let panel = SelectionTranslatePanel(
-            contentRect: NSRect(x: 0, y: 0, width: 380, height: 200),
+            contentRect: NSRect(x: 0, y: 0, width: preferredWidth(for: text), height: 200),
             styleMask: [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel],
             backing: .buffered, defer: false)
-        panel.sourceText = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        panel.sourceText = text
         panel.configure()
         return panel
+    }
+
+    /// 原文越长，浮窗越宽，长段译文读起来更舒服
+    private static func preferredWidth(for text: String) -> CGFloat {
+        switch text.count {
+        case ..<200: return 380
+        case ..<600: return 460
+        default: return 560
+        }
     }
 
     private func configure() {
@@ -397,25 +427,37 @@ final class SelectionTranslatePanel: NSPanel {
         background.blendingMode = .behindWindow
         contentView = background
 
-        sourceLabel.stringValue = sourceText
-        sourceLabel.font = .systemFont(ofSize: 12)
-        sourceLabel.textColor = .secondaryLabelColor
-        sourceLabel.maximumNumberOfLines = 3
-        sourceLabel.lineBreakMode = .byTruncatingTail
-        sourceLabel.preferredMaxLayoutWidth = 340
-        sourceLabel.toolTip = sourceText
+        // 原文：最多显示几行，更长的在框内滚动（不再每段占一行把译文挤出屏幕）
+        sourceScroll = NSTextView.scrollableTextView()
+        sourceScroll.drawsBackground = false
+        sourceScroll.borderType = .noBorder
+        sourceScroll.autohidesScrollers = true
+        sourceView = sourceScroll.documentView as? NSTextView
+        sourceView.drawsBackground = false
+        sourceView.isEditable = false
+        sourceView.isSelectable = true
+        sourceView.textContainerInset = .zero
+        sourceView.textContainer?.lineFragmentPadding = 0
+        _ = sourceView.layoutManager // 用 TextKit 1 排版，与 textHeight 的测量方式一致
+        sourceView.string = sourceText
+        sourceView.font = Self.sourceFont
+        sourceView.textColor = .secondaryLabelColor
 
         directionLabel.font = .systemFont(ofSize: 11, weight: .medium)
         directionLabel.textColor = .tertiaryLabelColor
+        directionLabel.lineBreakMode = .byTruncatingTail
+        directionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         scrollView = NSTextView.scrollableTextView()
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
+        scrollView.autohidesScrollers = true
         resultView = scrollView.documentView as? NSTextView
+        _ = resultView.layoutManager // 同上：TextKit 1
         resultView.drawsBackground = false
         resultView.isEditable = false
         resultView.isSelectable = true
-        resultView.font = .systemFont(ofSize: 15)
+        resultView.font = Self.resultFont
         resultView.textContainerInset = NSSize(width: 0, height: 2)
         resultView.textContainer?.lineFragmentPadding = 0
 
@@ -433,65 +475,172 @@ final class SelectionTranslatePanel: NSPanel {
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let bar = NSStackView(views: [spinner, statusLabel, spacer, copyButton])
+        bar = NSStackView(views: [spinner, statusLabel, spacer, copyButton])
         bar.orientation = .horizontal
         bar.spacing = 6
 
-        let column = NSStackView(views: [sourceLabel, directionLabel, scrollView, bar])
-        column.orientation = .vertical
-        column.alignment = .leading
-        column.spacing = 6
-        column.setCustomSpacing(10, after: sourceLabel)
-        column.translatesAutoresizingMaskIntoConstraints = false
-        background.addSubview(column)
-        heightConstraint = scrollView.heightAnchor.constraint(equalToConstant: 40)
-        heightConstraint.priority = .defaultHigh
+        // 从上到下：原文（固定高度）、翻译方向、译文（占满剩余空间）、底栏
+        for view in [sourceScroll!, directionLabel, scrollView!, bar!] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            background.addSubview(view)
+        }
+        sourceHeightConstraint = sourceScroll.heightAnchor.constraint(equalToConstant: 16)
+        let inset = Self.sideInset
         NSLayoutConstraint.activate([
-            column.topAnchor.constraint(equalTo: background.topAnchor, constant: 30),
-            column.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 16),
-            column.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -16),
-            column.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -12),
-            sourceLabel.widthAnchor.constraint(equalTo: column.widthAnchor),
-            scrollView.widthAnchor.constraint(equalTo: column.widthAnchor),
-            bar.widthAnchor.constraint(equalTo: column.widthAnchor),
-            heightConstraint,
+            sourceScroll.topAnchor.constraint(equalTo: background.topAnchor, constant: Self.topInset),
+            sourceScroll.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: inset),
+            sourceScroll.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -inset),
+            sourceHeightConstraint,
+            directionLabel.topAnchor.constraint(equalTo: sourceScroll.bottomAnchor, constant: 10),
+            directionLabel.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: inset),
+            directionLabel.trailingAnchor.constraint(lessThanOrEqualTo: background.trailingAnchor, constant: -inset),
+            scrollView.topAnchor.constraint(equalTo: directionLabel.bottomAnchor, constant: 6),
+            scrollView.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: inset),
+            scrollView.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -inset),
+            scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
+            bar.topAnchor.constraint(equalTo: scrollView.bottomAnchor, constant: 6),
+            bar.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: inset),
+            bar.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -inset),
+            bar.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -Self.bottomInset),
         ])
     }
 
-    /// true：浮窗在图标上方，高度变化时底边固定、向上长；false：在图标下方，顶边固定、向下长
-    private var growsUpward = true
+    // MARK: 尺寸
+
+    /// 文字在给定宽度下排版后的高度（与 NSTextView 相同的排版方式）
+    private static func textHeight(_ string: String, font: NSFont, width: CGFloat) -> CGFloat {
+        guard !string.isEmpty, width > 0 else { return 0 }
+        let storage = NSTextStorage(string: string, attributes: [.font: font])
+        let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        let layout = NSLayoutManager()
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+        return ceil(layout.usedRect(for: container).height)
+    }
+
+    /// 浮窗为某个宽度时，文字区的可用宽度（扣掉常显滚动条的宽度）
+    private func textWidth(forPanelWidth width: CGFloat) -> CGFloat {
+        var textWidth = width - 2 * Self.sideInset
+        if NSScroller.preferredScrollerStyle == .legacy {
+            textWidth -= NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+        }
+        return max(textWidth, 40)
+    }
+
+    private func fullSourceHeight(forPanelWidth width: CGFloat) -> CGFloat {
+        Self.textHeight(sourceText, font: Self.sourceFont, width: textWidth(forPanelWidth: width))
+    }
+
+    /// 原文框的高度：最多 sourceMaxLines 行
+    private func sourceHeight(forPanelWidth width: CGFloat) -> CGFloat {
+        let lineHeight = ceil(NSLayoutManager().defaultLineHeight(for: Self.sourceFont))
+        return min(max(fullSourceHeight(forPanelWidth: width), lineHeight), lineHeight * Self.sourceMaxLines)
+    }
+
+    /// 完整显示译文（或错误信息）所需的高度
+    private func resultHeight(forPanelWidth width: CGFloat) -> CGFloat {
+        let text = Self.textHeight(resultView.string, font: resultView.font ?? Self.resultFont,
+                                   width: textWidth(forPanelWidth: width))
+        return max(text + 6, 24)
+    }
+
+    /// 原文、译文两块文字以外的高度：标题栏、翻译方向、底栏和间距
+    private var chromeHeight: CGFloat {
+        Self.topInset + 10 + directionLabel.intrinsicContentSize.height + 6 + 6
+            + bar.fittingSize.height + Self.bottomInset
+    }
+
+    private func panelHeight(width: CGFloat, resultHeight: CGFloat) -> CGFloat {
+        max(chromeHeight + sourceHeight(forPanelWidth: width) + resultHeight, minSize.height)
+    }
+
+    // MARK: 摆放
 
     /// 浮窗在被点击图标的右侧，并且完全避开选中的原文：
-    /// 优先放在原文上方（底边高于选区顶部），放不下就放在原文下方，都不行就放在选区右侧
-    func show(anchor: CGRect, avoiding selection: CGRect) {
+    /// 优先放在原文上方，其次下方，再其次原文右侧、左侧；
+    /// 都放不下（例如选中了一大段文字）时，放在挡住原文最少的位置
+    private func placement(for size: CGSize) -> CGPoint {
         let gap: CGFloat = 6
-        let size = frame.size
-        let center = CGPoint(x: anchor.midX, y: anchor.midY)
-        let visible = (NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? NSScreen.main)?.visibleFrame
-            ?? CGRect(x: 0, y: 0, width: 10000, height: 10000)
-        let clampX = { (x: CGFloat) in min(max(x, visible.minX + 4), visible.maxX - size.width - 4) }
-
-        let above = max(anchor.maxY, selection.maxY) + gap
-        let below = min(anchor.minY, selection.minY) - gap - size.height
-        var origin: CGPoint
-        if above + size.height <= visible.maxY - 4 {
-            origin = CGPoint(x: clampX(anchor.maxX + gap), y: above)
-            growsUpward = true
-        } else if below >= visible.minY + 4 {
-            origin = CGPoint(x: clampX(anchor.maxX + gap), y: below)
-            growsUpward = false
-        } else {
-            // 上下都放不下：放到选区右侧（或左侧）
-            let rightX = max(anchor.maxX, selection.maxX) + gap
-            let x = rightX + size.width <= visible.maxX - 4 ? rightX : selection.minX - gap - size.width
-            let y = min(max(selection.midY - size.height / 2, visible.minY + 4), visible.maxY - size.height - 4)
-            origin = CGPoint(x: max(x, visible.minX + 4), y: y)
-            growsUpward = false
+        let area = visibleArea.insetBy(dx: Self.screenMargin, dy: Self.screenMargin)
+        let besideY = selection.midY - size.height / 2
+        let candidates = [
+            CGPoint(x: anchor.maxX + gap, y: max(anchor.maxY, selection.maxY) + gap),               // 上方
+            CGPoint(x: anchor.maxX + gap, y: min(anchor.minY, selection.minY) - gap - size.height), // 下方
+            CGPoint(x: max(anchor.maxX, selection.maxX) + gap, y: besideY),                         // 右侧
+            CGPoint(x: selection.minX - gap - size.width, y: besideY),                              // 左侧
+        ].map { clamp($0, size: size, in: area) }
+        func covered(_ origin: CGPoint) -> CGFloat {
+            let overlap = CGRect(origin: origin, size: size).intersection(selection)
+            return overlap.isNull ? 0 : overlap.width * overlap.height
         }
-        setFrameOrigin(origin)
+        if let clear = candidates.first(where: { covered($0) == 0 }) { return clear }
+        return candidates.min { covered($0) < covered($1) } ?? candidates[0]
+    }
+
+    /// 让浮窗完整落在屏幕可用区域内
+    private func clamp(_ origin: CGPoint, size: CGSize, in area: CGRect) -> CGPoint {
+        CGPoint(x: max(min(origin.x, area.maxX - size.width), area.minX),
+                y: max(min(origin.y, area.maxY - size.height), area.minY))
+    }
+
+    private func setPlacedFrame(_ rect: CGRect) {
+        setFrame(rect, display: true, animate: false)
+        placedFrame = frame
+    }
+
+    /// 用户是否拖动或缩放过浮窗
+    private var userAdjusted: Bool {
+        guard !placedFrame.isNull else { return false }
+        return abs(frame.minX - placedFrame.minX) > 1 || abs(frame.minY - placedFrame.minY) > 1
+            || abs(frame.width - placedFrame.width) > 1 || abs(frame.height - placedFrame.height) > 1
+    }
+
+    func show(anchor: CGRect, avoiding selection: CGRect) {
+        self.anchor = anchor
+        self.selection = selection
+        let center = CGPoint(x: anchor.midX, y: anchor.midY)
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? NSScreen.main {
+            visibleArea = screen.visibleFrame
+        }
+        let width = min(frame.width, visibleArea.width - 2 * Self.screenMargin)
+        let compactSource = sourceHeight(forPanelWidth: width)
+        sourceHeightConstraint.constant = compactSource
+        let size = CGSize(width: width, height: panelHeight(width: width, resultHeight: 40))
+        setPlacedFrame(CGRect(origin: placement(for: size), size: size))
         orderFrontRegardless()
+        if fullSourceHeight(forPanelWidth: width) > compactSource + 1 {
+            sourceScroll.flashScrollers() // 提示原文框可以滚动
+        }
         startTranslation()
     }
+
+    /// 译文出来后调整浮窗：高度尽量完整显示译文（最高到屏幕可用高度，超出可滚动），
+    /// 仍然放不下就加宽；然后按新尺寸重新摆放，继续避开原文
+    private func fitToContent() {
+        let area = visibleArea.insetBy(dx: Self.screenMargin, dy: Self.screenMargin)
+        let maxHeight = area.height
+        let adjusted = userAdjusted
+        var width = min(frame.width, area.width)
+        var needed = panelHeight(width: width, resultHeight: resultHeight(forPanelWidth: width))
+        if !adjusted {
+            let widest = max(min(Self.maxPanelWidth, area.width), width)
+            while needed > maxHeight && width < widest {
+                width = min(width + 80, widest)
+                needed = panelHeight(width: width, resultHeight: resultHeight(forPanelWidth: width))
+            }
+        }
+        sourceHeightConstraint.constant = sourceHeight(forPanelWidth: width)
+        let height = adjusted ? max(needed, frame.height) : needed // 用户拉大过就不缩回去
+        let size = CGSize(width: width, height: min(height, maxHeight))
+        let origin = adjusted
+            ? clamp(CGPoint(x: frame.minX, y: frame.maxY - size.height), size: size, in: area) // 用户挪过：保持顶边
+            : placement(for: size)
+        setPlacedFrame(CGRect(origin: origin, size: size))
+    }
+
+    // MARK: 翻译
 
     private func startTranslation() {
         guard let content = contentView else { return }
@@ -512,34 +661,13 @@ final class SelectionTranslatePanel: NSPanel {
                 self.resultView.string = text
                 self.copyButton.isEnabled = true
                 self.statusLabel.stringValue = String(format: "用时 %.1f 秒 · Esc 关闭", Date().timeIntervalSince(start))
-                self.fitHeight()
             case .failure(let error):
                 self.statusLabel.stringValue = "翻译失败"
                 self.resultView.string = error.localizedDescription
                 self.resultView.textColor = .systemRed
-                self.fitHeight()
             }
+            self.fitToContent()
         })
-    }
-
-    /// 根据译文长度调整高度（最多 360 点，超出可滚动）
-    private func fitHeight() {
-        guard let layout = resultView.layoutManager, let container = resultView.textContainer else { return }
-        layout.ensureLayout(for: container)
-        let textHeight = ceil(layout.usedRect(for: container).height) + 6
-        let newHeight = min(max(textHeight, 24), 360)
-        let delta = newHeight - heightConstraint.constant
-        heightConstraint.constant = newHeight
-        var frame = self.frame
-        frame.size.height += delta
-        if !growsUpward {
-            frame.origin.y -= delta // 在图标下方：保持顶部位置不变
-        }
-        if let visible = screen?.visibleFrame {
-            if frame.maxY > visible.maxY - 4 { frame.origin.y = visible.maxY - 4 - frame.height }
-            if frame.minY < visible.minY + 4 { frame.origin.y = visible.minY + 4 }
-        }
-        setFrame(frame, display: true, animate: false)
     }
 
     @objc private func copyTranslation() {
